@@ -18,7 +18,7 @@ public class RunController {
     private record RunRequest(String language, String code) {}
 
     @PostMapping("/api/run")
-    public String run(@RequestBody RunRequest runRequest) throws Exception {
-        return runService.runPython(runRequest.code());
+    public RunService.RunResponse run(@RequestBody RunRequest runRequest) throws Exception {
+        return runService.runLangs(runRequest.language(),runRequest.code());
     }
 }
