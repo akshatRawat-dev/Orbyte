@@ -1,58 +1,41 @@
 package com.akshat.orbyte.orbyte.Services;
 
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
-import java.io.*;
-import java.nio.charset.StandardCharsets;
+import java.io.IOException;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 
 @Service
 public class RunService {
 
-    public record RunResponse(String output, int exitCode, long timeMs) {}
+    public record Run(String name, Process process) {}
 
-    public RunResponse runLangs( String language, String code) throws IOException, InterruptedException {
+    public Run start(String language, String code) throws IOException {
         String name = "run-" + UUID.randomUUID();
-
         var command = new ArrayList<>(List.of(
-                "docker", "run", "-i", "--rm", "--name", name,
+                "docker", "run", "-i", "--rm", "--init", "--name", name,
                 "--network", "none", "--memory", "256m", "--cpus", "1",
                 "--pids-limit", "128", "--read-only", "--tmpfs", "/tmp",
                 "--user", "65534:65534", "--cap-drop", "ALL",
-                "--security-opt", "no-new-privileges"));
+                "--security-opt", "no-new-privileges", "-e", "CODE=" + code));
 
         command.addAll(switch (language) {
-            case "python" -> List.of("python:3.12-slim", "python", "-");
+            case "python" -> List.of("python:3.12-slim", "sh", "-c",
+                    "exec python -u -c \"$CODE\"");
             case "java" -> List.of("eclipse-temurin:21-jdk", "sh", "-c",
-                    "cat > /tmp/Main.java && java /tmp/Main.java");
-            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported language");
+                    "printf '%s' \"$CODE\" > /tmp/Main.java && exec java /tmp/Main.java");
+            default -> throw new IllegalArgumentException("Unsupported language");
         });
 
-        long start = System.currentTimeMillis();
-        Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
+        return new Run(name, new ProcessBuilder(command).redirectErrorStream(true).start());
+    }
 
-        var out = new ByteArrayOutputStream();
-        var reader = new Thread(() -> {
-            try (var in = p.getInputStream()) {
-                out.write(in.readNBytes(10_000));
-                in.transferTo(OutputStream.nullOutputStream());
-            } catch (IOException ignored) {}
-        });
-        reader.start();
-
-        try (var stdin = p.getOutputStream()) {
-            stdin.write(code.getBytes(StandardCharsets.UTF_8));
+    public void kill(Run run) {
+        try {
+            new ProcessBuilder("docker", "kill", run.name()).start().waitFor();
+        } catch (IOException ignored) {
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
-
-        if (!p.waitFor(10, TimeUnit.SECONDS)) {
-            new ProcessBuilder("docker", "kill", name).start().waitFor();
-            p.destroyForcibly();
-            return new RunResponse("Time limit exceeded", -1, System.currentTimeMillis() - start);
-        }
-        reader.join();
-        return new RunResponse(out.toString(StandardCharsets.UTF_8),
-                p.exitValue(), System.currentTimeMillis() - start);
+        run.process().destroyForcibly();
     }
 }
