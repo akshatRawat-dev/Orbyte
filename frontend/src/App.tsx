@@ -17,6 +17,25 @@ function parseErrors(language: string, text: string) {
             const at = text.match(/\(Main\.java:(\d+)\)/);
             if (exc && at) found.push({ line: +at[1], message: exc });
         }
+    } else if (language === 'c' || language === 'cpp') {
+        for (const l of lines) {
+            const m = l.match(/main\.cpp?:(\d+):\d+: (?:fatal )?(?:error|warning): (.*)/);
+            if (m) found.push({ line: +m[1], message: m[2] });
+        }
+    } else if (language === 'go') {
+        for (const l of lines) {
+            const m = l.match(/main\.go:(\d+):\d+: (.*)/);
+            if (m) found.push({ line: +m[1], message: m[2] });
+        }
+        if (!found.length) {
+            const at = text.match(/main\.go:(\d+)/);
+            const msg = lines.find((l) => /^panic:/.test(l));
+            if (at && msg) found.push({ line: +at[1], message: msg });
+        }
+    } else if (language === 'javascript') {
+        const at = text.match(/\[eval\]:(\d+)/);
+        const msg = lines.find((l) => /^\w*(Error|Exception)\b/.test(l));
+        if (at) found.push({ line: +at[1], message: msg ?? 'Error' });
     } else {
         const frames = [...text.matchAll(/File "<string>", line (\d+)/g)];
         const last = frames[frames.length - 1];
@@ -37,10 +56,37 @@ const samples: Record<string, string> = {
         System.out.println("hello");
     }
 }`,
+    javascript: 'console.log("hello");',
+    c: `#include <stdio.h>
+
+int main(void) {
+    printf("hello\\n");
+    return 0;
+}`,
+    cpp: `#include <iostream>
+
+int main() {
+    std::cout << "hello" << std::endl;
+    return 0;
+}`,
+    go: `package main
+
+import "fmt"
+
+func main() {
+    fmt.Println("hello")
+}`,
 };
 
+// extension <-> language
+const extensions: Record<string, string> = {
+    python: '.py', java: '.java', javascript: '.js', c: '.c', cpp: '.cpp', go: '.go',
+};
+const extPattern = /\.(py|java|js|c|cpp|go)$/i;
+
 // the file name decides the language
-const languageOf = (name: string) => (name.endsWith('.java') ? 'java' : 'python');
+const languageOf = (name: string) =>
+    Object.keys(extensions).find((l) => name.toLowerCase().endsWith(extensions[l])) ?? 'python';
 
 export default function App() {
     const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
@@ -100,8 +146,8 @@ export default function App() {
     const createFile = async () => {
         const typed = prompt('File name (without extension)');
         if (!typed) return;
-        const base = typed.replace(/\.(py|java)$/i, '');
-        const name = base + (newLanguage === 'java' ? '.java' : '.py');
+        const base = typed.replace(extPattern, '');
+        const name = base + extensions[newLanguage];
         const res = await request('/api/files', 'POST', {
             name, language: newLanguage, content: samples[newLanguage],
         });
@@ -167,8 +213,8 @@ export default function App() {
         if (!active) return;
         const typed = prompt('New file name', active.name);
         if (!typed) return;
-        const ext = typed.match(/\.(py|java)$/i);
-        const name = ext ? typed : typed + (languageOf(active.name) === 'java' ? '.java' : '.py');
+        const ext = typed.match(extPattern);
+        const name = ext ? typed : typed + extensions[languageOf(active.name)];
         if (name === active.name) return;
         const content = editorRef.current?.getValue() ?? active.content;
         window.clearTimeout(saveTimer.current);
@@ -246,6 +292,10 @@ export default function App() {
                 <select value={newLanguage} onChange={(e) => setNewLanguage(e.target.value)}>
                     <option value="python">Python</option>
                     <option value="java">Java</option>
+                    <option value="javascript">JavaScript</option>
+                    <option value="c">C</option>
+                    <option value="cpp">C++</option>
+                    <option value="go">Go</option>
                 </select>
                 <button onClick={createFile}>+ New file</button>
                 {files.map((f) => (
